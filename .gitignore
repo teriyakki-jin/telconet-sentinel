@@ -8,6 +8,7 @@ htmlcov/
 .ruff_cache/
 .clab/
 clab-*/
+lab/telconet-neutron.generated.clab.yml
 artifacts/
 evidence/*.json
 !evidence/example-simulated-link-failure.json
