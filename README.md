@@ -319,6 +319,8 @@ bash scenarios/telemetry_demo.sh
 
 캡처 시점에는 라우터 랩이 연결되지 않아 topology inventory만 표시되고 OSPF·BFD·경로·인터페이스 값은 `UNKNOWN`이다. 수집 실패를 정상이나 장애로 단정하지 않는 화면 동작을 그대로 남겼다. 랩과 수집기가 연결되면 같은 패널에 실제 neighbor, selected route, interface state와 traffic이 채워진다.
 
+OpenStack이 있는 Linux 호스트에서는 [Neutron VM 장애복구 실험](docs/NEUTRON_LAB.md)으로 같은 FRR 망에 VM을 연결할 수 있다. 한 명령으로 주 링크 단절부터 원복까지 실행해 FRR 경로, Nova VM의 ICMP 응답, Prometheus 원본을 실행별로 저장한다. Horizon에서는 VM과 Neutron 네트워크 연결을 확인할 수 있다.
+
 ```bash
 docker compose down
 ```
