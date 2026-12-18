@@ -26,6 +26,9 @@ ROUTE_QUERY = f'telconet_selected_route_metric{{node="access1",prefix="{PREFIX}"
 COLLECTOR_TIMESTAMP = "telconet_telemetry_snapshot_timestamp_seconds"
 ACCESS = "clab-telconet-sentinel-access1"
 LOCK = "\0telconet-neutron-access1-eth1"
+INTERRUPTS = [signal.SIGINT, signal.SIGTERM]
+if hasattr(signal, "SIGHUP"):
+    INTERRUPTS.append(signal.SIGHUP)
 REPLY = re.compile(
     r"^TELCONET_NOVA_ICMP (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) "
     r"\d+ bytes from 10\.20\.0\.10: (?:icmp_)?seq=(\d+) ttl=\d+\b"
@@ -104,6 +107,8 @@ def _prometheus(endpoint: str, params: dict[str, object]) -> tuple[str, list[dic
 
 
 class Lab:
+    probe_ip = "10.10.1.20"
+
     def __init__(self, server: str, port: str, use_sudo: bool) -> None:
         self.server = server
         self.port = port
@@ -121,19 +126,22 @@ class Lab:
         return dict(json.loads(_command("openstack", resource, "show", "-f", "json",
                                        *columns, "--", identifier)))
 
+    def lab_container(self, name: str) -> str:
+        labels = '{{.Id}} {{index .Config.Labels "clab-topo-file"}}'
+        label_output = self._docker("inspect", "--format", labels, name).strip()
+        container, _, topology = label_output.partition(" ")
+        if not re.fullmatch(r"[a-f0-9]{64}", container) or Path(topology).name != (
+            "telconet-neutron.generated.clab.yml"
+        ):
+            raise ExperimentError(f"{name} must belong to the generated Neutron lab")
+        return container
+
     def preflight(self, evidence: Path) -> None:
         mapping = self._ovs("get", "Open_vSwitch", ".", "external_ids:ovn-bridge-mappings")
         if ("telconet:br-telconet" not in mapping.strip().strip('"').split(",")
                 or self._ovs("port-to-br", "ts-ac1").strip() != "br-telconet"):
             raise ExperimentError("the dedicated Neutron bridge mapping or access1 port is absent")
-        labels = '{{.Id}} {{index .Config.Labels "clab-topo-file"}}'
-        label_output = self._docker("inspect", "--format", labels, ACCESS).strip()
-        container, _, topology = label_output.partition(" ")
-        if not re.fullmatch(r"[a-f0-9]{64}", container) or Path(topology).name != (
-            "telconet-neutron.generated.clab.yml"
-        ):
-            raise ExperimentError("access1 must belong to the generated Neutron lab")
-        self.container = container
+        self.container = self.lab_container(ACCESS)
         server = self._show("server", self.server, "id", "status", "OS-EXT-SRV-ATTR:host")
         port = self._show("port", self.port, "id", "status", "device_id", "network_id",
                           "binding_host_id", "fixed_ips")
@@ -147,12 +155,13 @@ class Lab:
         if (server["status"] != "ACTIVE" or port["status"] != "ACTIVE"
                 or port["device_id"] != server["id"] or port["binding_host_id"] != host
                 or server["OS-EXT-SRV-ATTR:host"] != host
-                or not any(ip["ip_address"] == "10.10.1.20" for ip in port["fixed_ips"])
+                or not any(ip["ip_address"] == self.probe_ip for ip in port["fixed_ips"])
                 or network["name"] != "telconet-access-a"
                 or network["provider:network_type"] != "flat"
                 or network["provider:physical_network"] != "telconet"):
             raise ExperimentError("expected an ACTIVE local Nova VM and its dedicated Neutron port")
         self.server = str(UUID(str(server["id"])))
+        self.port = str(UUID(str(port["id"])))
 
     def route(self) -> str:
         return self._docker("exec", self.container, "vtysh", "-c", f"show ip route {PREFIX} json")
@@ -229,7 +238,7 @@ def _defer_interrupts() -> Iterator[None]:
         nonlocal interrupted
         interrupted = True
 
-    previous = {sig: signal.signal(sig, defer_interrupt) for sig in (signal.SIGINT, signal.SIGTERM)}
+    previous = {sig: signal.signal(sig, defer_interrupt) for sig in INTERRUPTS}
     try:
         yield
     finally:
@@ -306,6 +315,27 @@ def _interrupt(_signum: int, _frame: object) -> None:
     raise KeyboardInterrupt
 
 
+@contextmanager
+def local_experiment(artifacts: Path) -> Iterator[Path]:
+    """Serialize mutations of the shared Neutron lab and handle process termination."""
+    if sys.platform != "linux":
+        raise ExperimentError("run on the Linux compute host that owns the lab")
+    previous = {sig: signal.signal(sig, _interrupt) for sig in INTERRUPTS}
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as lock:
+            try:
+                lock.bind(LOCK)
+            except OSError as exc:
+                raise ExperimentError("could not acquire the local Neutron failover lock") from exc
+            artifacts.mkdir(parents=True, exist_ok=True)
+            evidence = Path(tempfile.mkdtemp(prefix="run-", dir=artifacts))
+            print(f"Evidence directory: {evidence}", flush=True)
+            yield evidence
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--server", required=True, help="dedicated Nova test VM name or UUID")
@@ -315,16 +345,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if sys.platform != "linux":
         parser.error("run on the Linux compute host that owns the lab")
-    previous_handler = signal.signal(signal.SIGTERM, _interrupt)
     try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as lock:
-            try:
-                lock.bind(LOCK)
-            except OSError as exc:
-                raise ExperimentError("could not acquire the local Neutron failover lock") from exc
-            args.artifacts.mkdir(parents=True, exist_ok=True)
-            evidence = Path(tempfile.mkdtemp(prefix="run-", dir=args.artifacts))
-            print(f"Evidence directory: {evidence}", flush=True)
+        with local_experiment(args.artifacts) as evidence:
             run_failover(Lab(args.server, args.port, args.sudo), evidence)
     except (ExperimentError, OSError, ValueError, KeyError, TypeError) as exc:
         print(f"Neutron failover failed: {exc}", file=sys.stderr)
@@ -332,8 +354,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("Neutron failover interrupted; check summary.json for link status", file=sys.stderr)
         return 130
-    finally:
-        signal.signal(signal.SIGTERM, previous_handler)
     print("Neutron failover passed: OSPF cost 30 → 140 → 30 with fresh Nova ICMP replies")
     return 0
 

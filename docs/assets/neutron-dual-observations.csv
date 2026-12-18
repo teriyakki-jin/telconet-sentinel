@@ -1,0 +1,13 @@
+phase,attempt,accepted,observed_utc,gw_a,gw_b,route_before_request,switches_before,switches_after,source,peer,icmp,tcp,http_status,http_ready,single_icmp,single_tcp,single_http_status,single_http_ready
+baseline,1,True,2026-12-17T13:13:05.780742+00:00,True,True,A,0,0,10.10.1.23,10.10.1.23,True,True,200,True,True,True,200,True
+backup-down,1,True,2026-12-17T13:13:29.068572+00:00,True,False,A,0,0,10.10.1.23,10.10.1.23,True,True,200,True,True,True,200,True
+backup-restored,1,True,2026-12-17T13:13:48.710115+00:00,True,True,A,0,0,10.10.1.23,10.10.1.23,True,True,200,True,True,True,200,True
+primary-down,1,False,2026-12-17T13:14:04.189839+00:00,False,True,A,0,1,10.10.3.23,10.10.3.23,False,True,200,True,,,,
+primary-down,2,True,2026-12-17T13:14:07.621673+00:00,False,True,B,1,1,10.10.3.23,10.10.3.23,True,True,200,True,True,True,200,True
+both-down,1,True,2026-12-17T13:14:25.014047+00:00,False,False,B,1,1,,,False,False,,False,True,True,200,True
+backup-only,1,True,2026-12-17T13:14:41.431157+00:00,False,True,B,1,1,10.10.3.23,10.10.3.23,True,True,200,True,True,True,200,True
+primary-restored,1,True,2026-12-17T13:15:02.265033+00:00,True,True,A,2,2,10.10.1.23,10.10.1.23,True,True,200,True,True,True,200,True
+access1-down,1,False,2026-12-17T13:15:08.770247+00:00,False,True,A,2,3,,,False,False,,False,,,,
+access1-down,2,True,2026-12-17T13:15:12.658170+00:00,False,True,B,3,3,10.10.3.23,10.10.3.23,True,True,200,True,False,False,,False
+access1-restored,1,False,2026-12-17T13:15:23.887171+00:00,True,True,B,3,4,10.10.1.23,10.10.1.23,True,True,200,True,,,,
+access1-restored,2,True,2026-12-17T13:15:26.365261+00:00,True,True,A,4,4,10.10.1.23,10.10.1.23,True,True,200,True,True,True,200,True

@@ -319,11 +319,41 @@ bash scenarios/telemetry_demo.sh
 
 캡처 시점에는 라우터 랩이 연결되지 않아 topology inventory만 표시되고 OSPF·BFD·경로·인터페이스 값은 `UNKNOWN`이다. 수집 실패를 정상이나 장애로 단정하지 않는 화면 동작을 그대로 남겼다. 랩과 수집기가 연결되면 같은 패널에 실제 neighbor, selected route, interface state와 traffic이 채워진다.
 
-OpenStack이 있는 Linux 호스트에서는 [Neutron VM 장애복구 실험](docs/NEUTRON_LAB.md)으로 같은 FRR 망에 VM을 연결할 수 있다. 한 명령으로 주 링크 단절부터 원복까지 실행해 FRR 경로, Nova VM의 ICMP 응답, Prometheus 원본을 실행별로 저장한다. Horizon에서는 VM과 Neutron 네트워크 연결을 확인할 수 있다.
-
 ```bash
 docker compose down
 ```
+
+### Neutron 포트가 ACTIVE인데 VM에서 서비스가 안 보인다면?
+
+같은 OVS 브리지에 Nova VM과 Containerlab의 `client-a`를 연결했다. 두 단말이 같은 서비스를 바라보도록 하고, 장애 구간을 하나씩 바꿔 가며 응답이 어디에서 끊기는지 비교했다.
+
+액세스 링크를 내리자 Neutron 포트는 `ACTIVE`, FRR의 OSPF cost는 `30`을 유지했지만 두 단말 모두 서비스에 도달하지 못했다. VM의 정적 경로만 지웠을 때도 포트 상태와 cost는 같았다. 이때는 VM에서 게이트웨이까지 통신이 됐고 `client-a`는 서비스에도 도달했다.
+
+![전송망, 액세스 링크, Neutron 포트, VM 정적 경로 장애를 한 번씩 재현한 Grafana 측정 결과](docs/assets/grafana-neutron-isolation.png)
+
+단일 호스트 실험에서 네 가지 장애를 각각 한 번 주입하고 매번 원복을 확인했다. [OpenStack 연동 및 재현 절차](docs/NEUTRON_LAB.md) · [판정 코드](src/telconet_sentinel/neutron_isolation.py)
+
+### ping이 되면 웹 서비스도 복구됐을까?
+
+Nova VM에서 `10.20.0.10`으로 ping을 보내면서 매번 새 TCP 연결로 `/healthz`를 요청했다. 주 링크를 끊어 OSPF cost가 140으로 바뀐 뒤에도 HTTP 200과 예상 본문을 받았다. 반면 서비스 포트를 닫으면 ping만 성공했고, 서버가 503을 반환하도록 바꾸면 TCP 연결까지 성공했다.
+
+원복할 때는 HTTP 200과 본문 `telconet-ready`를 모두 확인했다. 아래 값은 단일 랩에서 각 조건을 한 번씩 측정한 기록이다. VM에서 한 회차의 결과를 묶어 보내므로 최초 확인 시각이 같아도 계층별 복구 순서까지 판별할 수는 없다.
+
+![Neutron VM의 ICMP, TCP, HTTP 장애별 응답과 원복 후 최초 성공 관측](docs/assets/grafana-neutron-service.png)
+
+[실험 조건과 판정 기준](docs/NEUTRON_LAB.md#5-tcp-연결과-http-서비스-복구) · [VM 검사 스크립트](scenarios/neutron_service_guest.sh) · [실험 자동화](src/telconet_sentinel/neutron_service.py)
+
+### VM의 접속 경로가 두 개라면?
+
+같은 `access1:eth3` 링크를 통해 서비스에 접속하던 VM 두 대 중 한 대에만 `access2`로 이어지는 Neutron 포트를 추가했다. 링크를 끊었을 때 단일 NIC VM은 TCP 연결에 실패했다. 이중 NIC VM도 전환 도중 첫 요청은 시간 초과가 났지만, 다음 요청은 예비 경로에서 HTTP 200과 정상 본문을 받았다.
+
+서버 로그에서도 요청 출발지가 `10.10.1.23 → 10.10.3.23 → 10.10.1.23`으로 바뀌었다. 이중 NIC VM의 두 포트를 모두 끄면 서비스에 도달하지 못했고, 예비 포트만 다시 켜도 통신이 복구됐다.
+
+![단일 NIC와 이중 NIC VM의 포트·접속 링크 장애별 HTTP 응답과 서버가 확인한 출발지](docs/assets/grafana-neutron-dual.png)
+
+단일 컴퓨트 호스트에서 한 차례 실행했다. 두 게이트웨이를 감시하고 경로를 바꾼 주체는 VM 내부 스크립트다. 표는 각 단계의 판정 결과이며, 전환 도중의 요청 세 건은 아래 기록에 따로 남겼다.
+
+[전체 12건의 관측 기록](docs/assets/neutron-dual-observations.csv) · [구성과 재현 방법](docs/NEUTRON_LAB.md#6-neutron-접속-경로-이중화) · [전환 스크립트](scenarios/neutron_dual_guest.sh) · [판정 코드](src/telconet_sentinel/neutron_dual.py)
 
 ### Python 환경과 테스트
 
